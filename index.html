@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Good Day to Ride?</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 420px; margin: 0 auto; padding: 24px 16px; }
+  input, select, button { width: 100%; box-sizing: border-box; font-size: 1.1rem; padding: 12px; margin-top: 8px; }
+  #result { margin-top: 24px; font-size: 1.4rem; font-weight: 600; }
+  #detail, footer { margin-top: 8px; color: #555; }
+  footer { margin-top: 40px; font-size: .8rem; }
+</style>
+</head>
+<body>
+  <h1>Good day to ride?</h1>
+  <label for="when">When do you want to ride?</label>
+  <input type="datetime-local" id="when">
+  <p><label for="hours">How long is your ride?</label>
+  <select id="hours">
+    <option value="1">1 hour</option>
+    <option value="2" selected>2 hours</option>
+    <option value="3">3 hours</option>
+    <option value="4">4 hours</option>
+  </select></p>
+  <button id="check">Check using my location</button>
+  <div id="result" aria-live="polite"></div>
+  <div id="detail"></div>
+  <footer>Weather data by <a href="https://open-meteo.com/">Open-Meteo.com</a></footer>
+
+<script>
+const MAX_RAIN = 20;  // % (must be below this)
+const MAX_WIND = 10;  // mph (must be below this)
+
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, "0");
+const format = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+$("when").value = format(new Date());
+
+function getPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error("Location isn't supported on this device."));
+    navigator.geolocation.getCurrentPosition(resolve,
+      () => reject(new Error("Couldn't get your location. Please allow location access.")),
+      { timeout: 10000 });
+  });
+}
+
+async function check() {
+  $("check").disabled = true;
+  $("result").textContent = "Checking…";
+  $("detail").textContent = "";
+  try {
+    const when = $("when").value;
+    if (!when) throw new Error("Please choose a date and time.");
+    const { latitude, longitude } = (await getPosition()).coords;
+
+    const url = "https://api.open-meteo.com/v1/forecast?" + new URLSearchParams({
+      latitude: latitude.toFixed(3),
+      longitude: longitude.toFixed(3),
+      hourly: "precipitation_probability,wind_speed_10m",
+      wind_speed_unit: "mph",
+      timezone: "auto",
+      forecast_days: 7
+    });
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("The weather service didn't respond. Try again shortly.");
+    const { hourly } = await response.json();
+
+    const i = hourly.time.indexOf(when.slice(0, 13) + ":00");
+    // Every clock hour the ride touches, including a part hour at either end.
+    const blocks = Math.ceil((Number(when.slice(14, 16)) + Number($("hours").value) * 60) / 60);
+    // Rain chance is reported for the hour *ending* at each timestamp, so start one later.
+    const rains = hourly.precipitation_probability.slice(i + 1, i + 1 + blocks);
+    const winds = hourly.wind_speed_10m.slice(i, i + 1 + blocks);
+    if (i < 0 || rains.length < blocks || winds.length < blocks + 1 || [...rains, ...winds].includes(null)) {
+      throw new Error("No forecast for that whole ride. Pick an earlier time or a shorter ride.");
+    }
+    // Judge the ride by its worst hour.
+    const rain = Math.max(...rains);
+    const wind = Math.max(...winds);
+
+    const good = rain < MAX_RAIN && wind < MAX_WIND;
+    $("result").textContent = good ? "🚲 It's a good day to ride" : "🌧️ Not a good day to ride";
+    $("detail").textContent = `Worst during your ride. Chance of rain: ${rain}%. Wind: ${Math.round(wind * 10) / 10} mph.`;
+  } catch (error) {
+    $("result").textContent = error.message;
+  } finally {
+    $("check").disabled = false;
+  }
+}
+
+$("check").addEventListener("click", check);
+</script>
+</body>
+</html>
